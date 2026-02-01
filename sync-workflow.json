@@ -1,0 +1,605 @@
+{
+    "name": "Bidirectional Sync Master",
+    "nodes": [
+        {
+            "parameters": {
+                "path": "salesforce-webhook",
+                "responseMode": "lastNode",
+                "options": {}
+            },
+            "id": "webhook-salesforce",
+            "name": "Webhook Salesforce",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1,
+            "position": [
+                460,
+                300
+            ],
+            "webhookId": "salesforce-webhook"
+        },
+        {
+            "parameters": {
+                "jsCode": "const crypto = require('crypto');\n\nreturn items.map(item => {\n  const data = item.json;\n  const { last_modified_date, system_id, ...cleanPayload } = data;\n  const safePayload = JSON.stringify(cleanPayload, (key, value) => (value === null) ? \"\" : value);\n  const hash = crypto.createHash('md5').update(safePayload).digest('hex');\n  return {\n    json: {\n      ...data,\n      payload_hash: hash\n    }\n  };\n});"
+            },
+            "id": "hash-gen-sf",
+            "name": "Hash Gen SF",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 1,
+            "position": [
+                680,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "SELECT * FROM sync_mapping WHERE salesforce_id = $1;",
+                "additionalFields": {
+                    "queryParams": "={{ $json.salesforce_id }}"
+                }
+            },
+            "id": "check-sf-exists",
+            "name": "Check SF Exists",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                900,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            },
+            "continueOnFail": true
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $items(\"Check SF Exists\").length === 0 || $items(\"Check SF Exists\")[0].json.id === undefined }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "is-new-sf",
+            "name": "Is New SF?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1120,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{ $json.last_hash }}",
+                            "value2": "={{ $node[\"Hash Gen SF\"].json.payload_hash }}"
+                        }
+                    ]
+                }
+            },
+            "id": "verify-hash-sf",
+            "name": "Verify Hash SF",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1340,
+                460
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "INSERT INTO sync_mapping (salesforce_id, entity_type, last_hash, sync_status) VALUES ($1, $2, $3, 'syncing') RETURNING id;",
+                "additionalFields": {
+                    "queryParams": "={{ $node[\"Hash Gen SF\"].json.salesforce_id }}, {{ $node[\"Hash Gen SF\"].json.entity_type || 'customer' }}, {{ $node[\"Hash Gen SF\"].json.payload_hash }}"
+                }
+            },
+            "id": "insert-mapping-sf",
+            "name": "Insert Mapping SF",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                1340,
+                180
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "return items.map(item => {\n  const sfData = $(\"Hash Gen SF\").first().json;\n  return { json: { CardName: sfData.Name || sfData.Company || \"Unknown\", Phone1: sfData.Phone || null } }\n});"
+            },
+            "id": "clean-sap",
+            "name": "Clean SAP",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 1,
+            "position": [
+                1560,
+                180
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://sap-b1-service-layer.example.com/b1s/v1/BusinessPartners",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "httpBasicAuth",
+                "options": {}
+            },
+            "id": "sap-handler",
+            "name": "SAP Handler",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1780,
+                180
+            ],
+            "credentials": {
+                "httpBasicAuth": {
+                    "id": "SAP_CREDENTIALS_ID",
+                    "name": "SAP Service Layer"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "UPDATE sync_mapping SET sap_id = $1, sync_status = 'synced' WHERE id = $2;",
+                "additionalFields": {
+                    "queryParams": "={{ $json.CardCode }}, {{ $node[\"Insert Mapping SF\"].json.id }}"
+                }
+            },
+            "id": "update-sap-id",
+            "name": "Update SAP ID",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                2000,
+                180
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "INSERT INTO sync_audit_logs (mapping_id, source_system, payload, status, error_message) VALUES ($1, 'Salesforce', $2, 'SUCCESS', 'New Record Synced to SAP');",
+                "additionalFields": {
+                    "queryParams": "={{ $node[\"Insert Mapping SF\"].json.id }}, {{ JSON.stringify($node[\"Hash Gen SF\"].json) }}"
+                }
+            },
+            "id": "log-sf-insert",
+            "name": "Log SF Insert",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                2220,
+                180
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "path": "sap-webhook",
+                "responseMode": "lastNode",
+                "options": {}
+            },
+            "id": "webhook-sap",
+            "name": "Webhook SAP",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1,
+            "position": [
+                460,
+                600
+            ],
+            "webhookId": "sap-webhook"
+        },
+        {
+            "parameters": {
+                "jsCode": "const crypto = require('crypto');\n\nreturn items.map(item => {\n  const data = item.json;\n  const { UpdateDate, UpdateTime, ...cleanPayload } = data;\n  const safePayload = JSON.stringify(cleanPayload, (key, value) => (value === null) ? \"\" : value);\n  const hash = crypto.createHash('md5').update(safePayload).digest('hex');\n  return {\n    json: {\n      ...data,\n      payload_hash: hash\n    }\n  };\n});"
+            },
+            "id": "hash-gen-sap",
+            "name": "Hash Gen SAP",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 1,
+            "position": [
+                680,
+                600
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "SELECT * FROM sync_mapping WHERE sap_id = $1;",
+                "additionalFields": {
+                    "queryParams": "={{ $json.CardCode }}"
+                }
+            },
+            "id": "check-sap-exists",
+            "name": "Check SAP Exists",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                900,
+                600
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            },
+            "continueOnFail": true
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $items(\"Check SAP Exists\").length === 0 || $items(\"Check SAP Exists\")[0].json.id === undefined }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "is-new-sap",
+            "name": "Is New SAP?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1120,
+                600
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "string": [
+                        {
+                            "value1": "={{ $json.last_hash }}",
+                            "value2": "={{ $node[\"Hash Gen SAP\"].json.payload_hash }}"
+                        }
+                    ]
+                }
+            },
+            "id": "verify-hash-sap",
+            "name": "Verify Hash SAP",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                1340,
+                760
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "INSERT INTO sync_mapping (sap_id, entity_type, last_hash, sync_status) VALUES ($1, $2, $3, 'syncing') RETURNING id;",
+                "additionalFields": {
+                    "queryParams": "={{ $node[\"Hash Gen SAP\"].json.CardCode }}, {{ 'customer' }}, {{ $node[\"Hash Gen SAP\"].json.payload_hash }}"
+                }
+            },
+            "id": "insert-mapping-sap",
+            "name": "Insert Mapping SAP",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                1340,
+                480
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "return items.map(item => {\n  const sapData = $(\"Hash Gen SAP\").first().json;\n  return { json: { Name: sapData.CardName, Phone: sapData.Phone1 } }\n});"
+            },
+            "id": "clean-sf",
+            "name": "Clean SF",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 1,
+            "position": [
+                1560,
+                480
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://na1.salesforce.com/services/data/v55.0/sobjects/Account",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "oAuth2Api",
+                "options": {}
+            },
+            "id": "sf-handler",
+            "name": "SF Handler",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                1780,
+                480
+            ],
+            "credentials": {
+                "oAuth2Api": {
+                    "id": "SALESFORCE_CREDENTIALS_ID",
+                    "name": "Salesforce Account"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "UPDATE sync_mapping SET salesforce_id = $1, sync_status = 'synced' WHERE id = $2;",
+                "additionalFields": {
+                    "queryParams": "={{ $json.id }}, {{ $node[\"Insert Mapping SAP\"].json.id }}"
+                }
+            },
+            "id": "update-sf-id",
+            "name": "Update SF ID",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                2000,
+                480
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            }
+        },
+        {
+            "id": "no-op",
+            "name": "No Operation",
+            "type": "n8n-nodes-base.noOp",
+            "typeVersion": 1,
+            "position": [
+                1600,
+                340
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook Salesforce": {
+            "main": [
+                [
+                    {
+                        "node": "Hash Gen SF",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Hash Gen SF": {
+            "main": [
+                [
+                    {
+                        "node": "Check SF Exists",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Check SF Exists": {
+            "main": [
+                [
+                    {
+                        "node": "Is New SF?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is New SF?": {
+            "main": [
+                [
+                    {
+                        "node": "Insert Mapping SF",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Verify Hash SF",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Verify Hash SF": {
+            "main": [
+                [
+                    {
+                        "node": "No Operation",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Clean SAP",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Insert Mapping SF": {
+            "main": [
+                [
+                    {
+                        "node": "Clean SAP",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Clean SAP": {
+            "main": [
+                [
+                    {
+                        "node": "SAP Handler",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "SAP Handler": {
+            "main": [
+                [
+                    {
+                        "node": "Update SAP ID",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Update SAP ID": {
+            "main": [
+                [
+                    {
+                        "node": "Log SF Insert",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Webhook SAP": {
+            "main": [
+                [
+                    {
+                        "node": "Hash Gen SAP",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Hash Gen SAP": {
+            "main": [
+                [
+                    {
+                        "node": "Check SAP Exists",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Check SAP Exists": {
+            "main": [
+                [
+                    {
+                        "node": "Is New SAP?",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Is New SAP?": {
+            "main": [
+                [
+                    {
+                        "node": "Insert Mapping SAP",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Verify Hash SAP",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Verify Hash SAP": {
+            "main": [
+                [
+                    {
+                        "node": "No Operation",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Clean SF",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Insert Mapping SAP": {
+            "main": [
+                [
+                    {
+                        "node": "Clean SF",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Clean SF": {
+            "main": [
+                [
+                    {
+                        "node": "SF Handler",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "SF Handler": {
+            "main": [
+                [
+                    {
+                        "node": "Update SF ID",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}

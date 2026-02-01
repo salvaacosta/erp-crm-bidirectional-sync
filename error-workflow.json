@@ -1,0 +1,88 @@
+{
+    "name": "Global Error Handler",
+    "nodes": [
+        {
+            "parameters": {},
+            "id": "error-trigger",
+            "name": "Error Trigger",
+            "type": "n8n-nodes-base.errorTrigger",
+            "typeVersion": 1,
+            "position": [
+                460,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "INSERT INTO sync_audit_logs (source_system, payload, status, error_message) VALUES ('n8n System', $1, 'ERROR', $2);",
+                "additionalFields": {
+                    "queryParams": "={{ JSON.stringify($json.execution.lastNodeExecuted) }}, {{ $json.message }}"
+                }
+            },
+            "id": "log-error",
+            "name": "Log Error",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 1,
+            "position": [
+                680,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "YOUR_CREDENTIAL_ID_HERE",
+                    "name": "Postgres Local"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://hooks.slack.com/services/YOUR_WORKSPACE_ID/YOUR_CHANNEL_ID/YOUR_TOKEN",
+                "sendBody": true,
+                "contentType": "json",
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "text",
+                            "value": "={{ '🚨 Sync Error Detected!\\nNode: ' + $node[\"Error Trigger\"].json.execution.lastNodeExecuted + '\\nError: ' + $node[\"Error Trigger\"].json.message }}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "slack-notification",
+            "name": "Slack Notification",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.1,
+            "position": [
+                900,
+                300
+            ]
+        }
+    ],
+    "connections": {
+        "Error Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Log Error",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Log Error": {
+            "main": [
+                [
+                    {
+                        "node": "Slack Notification",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}
